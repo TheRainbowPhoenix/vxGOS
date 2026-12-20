@@ -214,10 +214,13 @@ jobs:
         run: |
           mkdir -p evidence
           docker run --rm --entrypoint /bin/sh -u "$(id -u):$(id -g)" -v "$PWD:/src" -w /src ghcr.io/therainbowphoenix/exqlem:latest -c '
-            { sleep 8; echo "screendump evidence/screen.ppm"; sleep 1; echo "info registers"; echo quit; } | qemu-system-sh4eb -M classpad,vram=0x0c000000 -kernel vxgos-baremetal.elf -display none -serial file:evidence/serial.log -monitor stdio -d guest_errors,unimp -D evidence/debug.log > evidence/monitor.log
+            { sleep 5; echo "screendump evidence/early.ppm"; sleep 10; echo "screendump evidence/screen.ppm"; sleep 1; echo "info registers"; echo quit; } | qemu-system-sh4eb -M classpad -kernel vxgos-baremetal.elf -display none -serial file:evidence/serial.log -monitor stdio -d guest_errors,unimp -D evidence/debug.log > evidence/monitor.log
           '
           cat evidence/serial.log
           grep -q 'VXGOS: KERNEL_HANDOFF' evidence/serial.log
+          test -s evidence/early.ppm
+          test -s evidence/screen.ppm
+          if cmp -s evidence/early.ppm evidence/screen.ppm; then echo 'LCD did not change during kernel execution'; exit 1; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
