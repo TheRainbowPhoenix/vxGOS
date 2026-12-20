@@ -1,5 +1,5 @@
 name: 'vxGOS CI'
-on: [push]
+on: [push, pull_request, workflow_dispatch]
 jobs:
   pre-ci:
     runs-on: ubuntu-latest
@@ -62,3 +62,120 @@ jobs:
         with:
           name: vxgos_fx9860.g1a
           path: ./.vxsdk/fx9860/vxgos.g1a
+
+  exqlem-build-fxcp400:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    container:
+      image: yatis/vxgos:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build original fxcp400 raw firmware with vxSDK
+        run: |
+          set -eux
+          poetry config virtualenvs.create true --local
+          poetry config virtualenvs.in-project true --local
+          poetry install
+          poetry run vxsdk board select fxcp400
+          poetry run vxsdk board build
+          python3 tools/exqlem-vxgos/check_image.py .vxsdk/fxcp400/vxgos.img
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vxgos-fxcp400-exqlem-img
+          path: .vxsdk/fxcp400/vxgos.img
+          if-no-files-found: error
+          retention-days: 14
+
+  exqlem-fxcp400:
+    needs: exqlem-build-fxcp400
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: TheRainbowPhoenix/pythonextra-nativetest
+          ref: main
+          path: nativetest
+      - uses: actions/download-artifact@v4
+        with:
+          name: vxgos-fxcp400-exqlem-img
+          path: .vxsdk/fxcp400
+      - name: Verify raw fxcp400 firmware header
+        run: |
+          python3 tools/exqlem-vxgos/check_image.py .vxsdk/fxcp400/vxgos.img
+
+      - name: Wrap original vxGOS image in a minimal HH3 using HollyHock 3
+        run: |
+          set -euxo pipefail
+          image=ghcr.io/classpaddev/hollyhock-3:v2.2.2
+          docker pull "$image"
+          mkdir -p evidence
+          docker image inspect "$image" --format '{{index .RepoDigests 0}}' > evidence/hollyhock-image.txt
+          docker run --rm --entrypoint /bin/bash -u "$(id -u):$(id -g)" -v "$PWD:/src" -w /src "$image" -c '
+            set -eux
+            sh4a_nofpueb-elf-gcc -fno-leading-underscore -mb -O2 -ffreestanding -fno-builtin -fno-pie -fno-pic -fno-stack-protector -nostdlib -Wall -Wextra \
+              -c tools/exqlem-vxgos/entry.c -o evidence/entry.o
+            sh4a_nofpueb-elf-gcc -mb -c tools/exqlem-vxgos/image.S -o evidence/image.o
+            sh4a_nofpueb-elf-gcc -nostdlib -static -fno-pie -fno-pic -Wl,--build-id=none \
+              -Wl,-T,tools/exqlem-vxgos/link.ld -Wl,-Map,evidence/VxGOS.map \
+              evidence/entry.o evidence/image.o -o evidence/VxGOS.hh3
+            sh4a_nofpueb-elf-readelf -h -l evidence/VxGOS.hh3
+          '
+          sha256sum .vxsdk/fxcp400/vxgos.img evidence/VxGOS.hh3 > evidence/SHA256SUMS
+
+      - name: Reuse green CI-built nativetest stub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euxo pipefail
+          if gh run download 50640200913 \
+              -R TheRainbowPhoenix/pythonextra-nativetest \
+              -n classpad-hh3-autolaunch-stub -D artifacts/stub; then
+            echo "nativetest-stub-source=run 50640200913" > evidence/stub-source.txt
+            stub=$(find artifacts/stub -type f -name firmware.elf -print -quit)
+            test -n "$stub"
+            mkdir -p nativetest/build
+            cp "$stub" nativetest/build/firmware.elf
+          else
+            echo 'Cross-repository artifact unavailable; rebuild from checked-out nativetest main'
+            image=ghcr.io/classpaddev/hollyhock-3:v2.2.2
+            docker run --rm --entrypoint /bin/bash \
+              -u "$(id -u):$(id -g)" -v "$PWD:/src" -w /src "$image" \
+              -c 'make -C nativetest stub'
+            echo "nativetest-stub-source=local HollyHock 3 build" > evidence/stub-source.txt
+          fi
+          test -s nativetest/build/firmware.elf
+          sha256sum nativetest/build/firmware.elf >> evidence/SHA256SUMS
+
+      - name: Launch native vxGOS bootstrap in ExQlem container
+        run: |
+          set -euxo pipefail
+          image=ghcr.io/therainbowphoenix/exqlem:latest
+          docker pull "$image"
+          runtime=$(docker image inspect --format '{{.Id}}' "$image")
+          docker image inspect --format '{{index .RepoDigests 0}}' "$runtime" > evidence/exqlem-image.txt
+          docker run --rm --pull never "$runtime" qemu-system-sh4eb --version
+          docker run --rm --pull never --entrypoint python3 \
+            -u "$(id -u):$(id -g)" -v "$PWD:/src" -w /src "$runtime" \
+            nativetest/tools/run_hh3.py \
+            --firmware nativetest/build/firmware.elf --hh3 evidence/VxGOS.hh3 \
+            --out evidence/vxgos --startup 3 --action wait:4 \
+            --expect-log 'VXGOS: JUMP_IMAGE'
+
+      - name: Classify boot evidence without treating wrapper handoff as OS success
+        if: always()
+        run: |
+          if [ -f evidence/vxgos/guest/serial.log ]; then
+            python3 tools/exqlem-vxgos/analyze.py evidence/vxgos/guest
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vxgos-exqlem-boot-evidence
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 14
