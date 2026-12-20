@@ -23,6 +23,10 @@ int bootloader_main(
 
     //TODO : check special key pressed, if not simply boot the kernel
 
+#ifdef VXGOS_BAREMETAL
+    for (const char *s = "VXGOS: BOOTLOADER_C\n"; *s; ++s)
+        *(volatile uint8_t *)0xa441000c = *s;
+#endif
     if (console_open() != 0)
         _bios_panic();
     console_write(
@@ -40,6 +44,7 @@ int bootloader_main(
         kernel_image_size
     );
 
+#ifndef VXGOS_BAREMETAL
     ret = 0;
     while (1) {
         if (ret == 0) {
@@ -58,7 +63,15 @@ int bootloader_main(
         ret = command_exec(buffer);
     }
 
+#else
+    for (const char *s = "VXGOS: CONSOLE_READY\n"; *s; ++s)
+        *(volatile uint8_t *)0xa441000c = *s;
+#endif
     console_write("booting kernel...\n");
+#ifdef VXGOS_BAREMETAL
+    for (const char *s = "VXGOS: KERNEL_HANDOFF\n"; *s; ++s)
+        *(volatile uint8_t *)0xa441000c = *s;
+#endif
     ret = ((int(*)(uintptr_t,size_t))kernel_image_base_addr)(
         kernel_image_base_addr,
         kernel_image_size
