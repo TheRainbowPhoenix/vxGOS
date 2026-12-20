@@ -83,6 +83,7 @@ jobs:
         with:
           name: vxgos-fxcp400-exqlem-img
           path: .vxsdk/fxcp400/vxgos.img
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 14
 
