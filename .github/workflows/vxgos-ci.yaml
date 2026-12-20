@@ -180,3 +180,46 @@ jobs:
           path: evidence/
           if-no-files-found: warn
           retention-days: 14
+
+  baremetal-build:
+    runs-on: ubuntu-24.04
+    container:
+      image: yatis/vxgos:latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python3 tools/exqlem-vxgos/enable_baremetal.py
+          poetry config virtualenvs.create true --local
+          poetry config virtualenvs.in-project true --local
+          poetry install
+          poetry run vxsdk board select fxcp400
+          poetry run vxsdk board build
+          mkdir -p baremetal
+          sh-elf-vhex-gcc -mb -c tools/exqlem-vxgos/baremetal-start.S -o baremetal/start.o
+          sh-elf-vhex-ld -EB -T tools/exqlem-vxgos/baremetal.ld -o baremetal/vxgos-baremetal.elf baremetal/start.o
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vxgos-baremetal
+          path: baremetal/vxgos-baremetal.elf
+          if-no-files-found: error
+
+  baremetal-exqlem:
+    needs: baremetal-build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: vxgos-baremetal
+      - name: Run direct ELF without HH3 or synthetic OS
+        run: |
+          mkdir -p evidence
+          docker run --rm --entrypoint /bin/sh -u "$(id -u):$(id -g)" -v "$PWD:/src" -w /src ghcr.io/therainbowphoenix/exqlem:latest -c '
+            { sleep 8; echo "screendump evidence/screen.ppm"; sleep 1; echo "info registers"; echo quit; } | qemu-system-sh4eb -M classpad,vram=0x0c000000 -kernel vxgos-baremetal.elf -display none -serial file:evidence/serial.log -monitor stdio -d guest_errors,unimp -D evidence/debug.log > evidence/monitor.log
+          '
+          cat evidence/serial.log
+          grep -q 'VXGOS: KERNEL_HANDOFF' evidence/serial.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vxgos-baremetal-evidence
+          path: evidence/
