@@ -19,6 +19,15 @@ static void* __casio_malloc = NULL;
 /* _bios_malloc() : malloc wrapper */
 void *_bios_malloc(size_t size)
 {
+#ifdef VXGOS_BAREMETAL
+    static uintptr_t next = 0x8c400000;
+    if (size > 0x400000) return NULL;
+    size = (size + 7) & ~(size_t)7;
+    if (size > 0x8c800000 - next) return NULL;
+    void *result = (void *)next;
+    next += size;
+    return result;
+#else
     if (__casio_malloc == NULL)
     {
         if (strncmp((void*)0x80020020, "02.01.7002.0000", 15) == 0)
@@ -27,4 +36,5 @@ void *_bios_malloc(size_t size)
             _bios_panic();
     }
     return ((void*(*)(size_t))__casio_malloc)(size);
+#endif
 }
